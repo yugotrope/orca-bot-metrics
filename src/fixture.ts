@@ -3,6 +3,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 export function makeHome(now: number, ws = 'bot-reviewer-20261130T101045'): { home: string; project: string } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-metrics-'))
@@ -79,4 +80,82 @@ export function addOmp(home: string, now: number, command = 'gh pr checkout 9'):
   // Another working folder's sessions: not a bot.
   fs.mkdirSync(path.join(home, '.omp', 'agent', 'sessions', '-tmp'), { recursive: true })
   fs.writeFileSync(path.join(home, '.omp', 'agent', 'sessions', '-tmp', 'x.jsonl'), lines.map((x) => JSON.stringify(x)).join('\n') + '\n')
+}
+
+/** Antigravity bot sessions in Orca agy-sessions, with a real conversation_summaries.db and a non-bot chat. */
+export function addAntigravity(
+  home: string,
+  now: number,
+  opts: { command?: string; withCheckpoint?: boolean; writeTool?: boolean } = {}
+): void {
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const t = now - 1_200_000
+  const command = opts.command ?? 'gh pr checkout 11'
+  const sessionDir = path.join(home, 'AppData', 'Roaming', 'orca', 'agy-sessions', 'hash1')
+  fs.mkdirSync(sessionDir, { recursive: true })
+
+  const db = new DatabaseSync(path.join(sessionDir, 'conversation_summaries.db'))
+  try {
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        workspace_uris TEXT,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER
+      )
+    `)
+    const ins = db.prepare('INSERT INTO conversation_summaries (conversation_id, workspace_uris, parent_conversation_id, nesting_depth) VALUES (?, ?, ?, ?)')
+    ins.run('conv-bot', JSON.stringify(['file:///C:/Users/x/.orca/bots/rem']), '', 0)
+    ins.run('conv-sub', JSON.stringify(['file:///C:/Users/x/.orca/bots/rem']), 'conv-bot', 1)
+    ins.run('conv-nonbot', JSON.stringify(['file:///D:/Coding/app']), '', 0)
+  } finally {
+    db.close()
+  }
+
+  const writeTranscript = (cid: string, rows: unknown[], withFull = false) => {
+    const dir = path.join(sessionDir, 'brain', cid, '.system_generated', 'logs')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'transcript.jsonl'), rows.map((x) => JSON.stringify(x)).join('\n') + '\n')
+    if (withFull) {
+      fs.writeFileSync(
+        path.join(dir, 'transcript_full.jsonl'),
+        JSON.stringify({ step_index: 99, type: 'PLANNER_RESPONSE', created_at: iso(t), model: 'gemini-4-neon-medium', input_tokens: 999999, cache_read_tokens: 0, output_tokens: 999999, content: 'full' }) + '\n'
+      )
+    }
+  }
+
+  const toolCalls: { name: string; args: Record<string, string> }[] = [
+    { name: 'read_file', args: { Path: JSON.stringify('D:\\Coding\\repo\\README.md') } },
+    { name: 'run_command', args: { CommandLine: JSON.stringify(command) } }
+  ]
+  if (opts.writeTool) toolCalls.push({ name: 'edit_file', args: { Path: JSON.stringify('D:\\Coding\\repo\\README.md') } })
+
+  const botRows: unknown[] = [
+    { step_index: 0, type: 'USER_INPUT', created_at: iso(t), content: 'Check pr#11 and verify status.' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(t + 1000), model: 'gemini-4-neon-medium', input_tokens: 4000, cache_read_tokens: 1000, output_tokens: 120, thinking: 'let me check', tool_calls: toolCalls },
+    // Duplicate step_index: must be counted once.
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(t + 1000), model: 'gemini-4-neon-medium', input_tokens: 4000, cache_read_tokens: 1000, output_tokens: 120, content: 'dup' },
+    { step_index: 2, type: 'GENERIC', created_at: iso(t + 1200), content: 'r'.repeat(300) },
+    { step_index: 3, type: 'GENERIC', created_at: iso(t + 1400), content: 'c'.repeat(500) },
+    ...(opts.writeTool ? [{ step_index: 4, type: 'GENERIC', created_at: iso(t + 1500), content: 'edited' }] : []),
+    { step_index: 5, type: 'SYSTEM_MESSAGE', created_at: iso(t + 1600), content: 's'.repeat(100) },
+    { step_index: 6, type: 'ERROR_MESSAGE', created_at: iso(t + 1700), content: 'transient error' },
+    { step_index: 7, type: 'PLANNER_RESPONSE', created_at: iso(t + 2000), model: 'gemini-4-neon-medium', input_tokens: 500, cache_read_tokens: 5000, output_tokens: 80, content: 'All clear. NO_REPLY' }
+  ]
+  if (opts.withCheckpoint) {
+    botRows.push({ step_index: 8, type: 'CHECKPOINT', created_at: iso(t + 3000), input_tokens: 1200, cache_read_tokens: 800, output_tokens: 60, content: 'compacted summary' })
+  }
+  writeTranscript('conv-bot', botRows, true)
+
+  writeTranscript('conv-sub', [
+    { step_index: 0, type: 'USER_INPUT', created_at: iso(t + 500), content: 'Subagent task' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(t + 1000), model: 'gemini-4-neon-medium', input_tokens: 1000, cache_read_tokens: 0, output_tokens: 50, tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: JSON.stringify('github'), ToolName: JSON.stringify('get_pr') } }] },
+    { step_index: 2, type: 'GENERIC', created_at: iso(t + 1500), content: 'm'.repeat(200) },
+    { step_index: 3, type: 'PLANNER_RESPONSE', created_at: iso(t + 2000), model: 'gemini-4-neon-medium', input_tokens: 100, cache_read_tokens: 1200, output_tokens: 30, content: 'done' }
+  ])
+
+  writeTranscript('conv-nonbot', [
+    { step_index: 0, type: 'USER_INPUT', created_at: iso(t), content: 'Personal chat' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(t + 1000), model: 'gemini-4-neon-medium', input_tokens: 5000, cache_read_tokens: 0, output_tokens: 100, content: 'hi' }
+  ])
 }

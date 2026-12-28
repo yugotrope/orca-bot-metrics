@@ -105,7 +105,7 @@ export function commandWord(cmd: string): string {
 const SUBCOMMANDS = new Set(['gh', 'git', 'npm', 'npx', 'cargo', 'orca', 'docker', 'bun', 'pnpm', 'yarn', 'wrangler'])
 
 export function baseName(p: string): string {
-  const b = p.split('/').pop() ?? ''
+  const b = p.split(/[\\/]/).pop() ?? ''
   return b.slice(0, 60)
 }
 

@@ -3,9 +3,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
-import { commandWord } from './attrib'
+import { baseName, commandWord } from './attrib'
 import { botName, botOfCwd, extraRoots, olderCaches, parseWslList, readRuns, scan, writes, wsl, type Session } from './collect'
-import { addOmp, makeHome } from './fixture'
+import { addAntigravity, addOmp, makeHome } from './fixture'
 import { build } from './summary'
 
 test('counts each reply once, splits Codex cached input, and joins a run to its PR', async () => {
@@ -387,6 +387,78 @@ test('an omp run that writes before NO_REPLY is not counted as empty', async () 
   try {
     const omp = (await scan(30, home)).sessions.find((s) => s.prov === 'omp')!
     assert.equal(omp.noreply, false)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('reads Antigravity bot sessions: filters non-bots, ignores transcript_full, sums tokens, attributes tools and checkpoints', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addAntigravity(home, now, { withCheckpoint: true })
+  try {
+    const { sessions } = await scan(30, home)
+    const agy = sessions.filter((s) => s.prov === 'antigravity')
+    // Only the two bot sessions (conv-bot and conv-sub); conv-nonbot and transcript_full.jsonl are excluded.
+    assert.equal(agy.length, 2)
+    assert.ok(!agy.some((s) => s.id === 'conv-nonbot'))
+
+    const main = agy.find((s) => s.id === 'conv-bot')!
+    assert.equal(main.bot, 'rem')
+    assert.equal(main.sub, false)
+    assert.equal(main.noreply, true)
+    assert.equal(main.pr, 11)
+    assert.equal(main.compactions, 1)
+    assert.equal(main.startup, 5000)
+    // Call 1: 4000+1000+120, Call 2: 500+5000+80, Checkpoint: 1200+800+60 -> inp 5700, cw 0, cr 6800, out 260, calls 3 (total 12760).
+    assert.deepEqual(main.rows.map((r) => [r.model, r.inp, r.cw, r.cr, r.out, r.calls]), [['gemini-4-neon-medium', 5700, 0, 6800, 260, 3]])
+    const b = flat(main)
+    const sum = Object.values(b).reduce((a, v) => a + v[1], 0)
+    assert.ok(Math.abs(sum - 12760) <= Object.keys(b).length, `sum ${sum}`)
+    assert.ok(b['File reads|README.md'], Object.keys(b).join(','))
+    assert.ok(b['Shell output|gh pr'], Object.keys(b).join(','))
+    assert.ok(b['Harness lists|System messages'], Object.keys(b).join(','))
+    assert.ok(b['Compacted summary|summary'], Object.keys(b).join(','))
+    assert.equal(baseName('D:\\Coding\\repo\\README.md'), 'README.md')
+    assert.equal(baseName('/home/x/repo/README.md'), 'README.md')
+
+    const sub = agy.find((s) => s.id === 'conv-sub')!
+    assert.equal(sub.bot, 'rem')
+    assert.equal(sub.sub, true)
+    assert.equal(sub.noreply, false)
+    const sb = flat(sub)
+    assert.ok(sb['MCP tools|github'], Object.keys(sb).join(','))
+
+    const summary = build({ sessions, runs: {}, days: 7, now, markers: [], scan: null, scanning: false })
+    assert.equal(summary.byBot.find((g) => g.key === 'Rem')?.total, 12760 + 2380)
+    const topRem = summary.top.find((r) => r.id === 'conv-bot')!
+    assert.equal(topRem.prov, 'antigravity')
+    const topClaude = summary.top.find((r) => r.id === 's-claude')!
+    assert.equal(topClaude.prov, 'claude')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an Antigravity run that writes before NO_REPLY is not counted as empty', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addAntigravity(home, now, { writeTool: true })
+  try {
+    const main = (await scan(30, home)).sessions.find((s) => s.id === 'conv-bot')!
+    assert.equal(main.noreply, false)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('an Antigravity run that writes via run_command before NO_REPLY is not counted as empty', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addAntigravity(home, now, { command: 'orca orchestration send --to bot:Rem' })
+  try {
+    const main = (await scan(30, home)).sessions.find((s) => s.id === 'conv-bot')!
+    assert.equal(main.noreply, false)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

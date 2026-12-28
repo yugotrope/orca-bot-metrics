@@ -1,4 +1,4 @@
-// Collector: reads each bot's Claude Code, Codex and omp transcripts plus every project's factory run log,
+// Collector: reads each bot's Claude Code, Codex, omp and Antigravity transcripts plus every project's factory run log,
 // and builds the numbers the panel shows. Pure Node, no Orca API, so it can be tested on its own.
 // Only numbers and short titles leave this file: prompt and reply text is never stored.
 import { execFile } from 'node:child_process'
@@ -6,6 +6,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as readline from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { Attributor, baseName, chars, emptyOwn, toolCat, toolKey, type Breakdown, type Cat, type Own, type Step } from './attrib'
 import { addHit, limitOf, type LimitHit } from './limits'
 
@@ -14,7 +15,7 @@ export type DayModel = Tok & { day: string; model: string }
 export type Session = {
   id: string
   bot: string
-  prov: 'claude' | 'codex' | 'omp'
+  prov: 'claude' | 'codex' | 'omp' | 'antigravity'
   kind: string // station:<name> | chat
   project: string // factory project name, or ''
   projectPath: string
@@ -43,7 +44,7 @@ export type { Run }
 
 // BOT_METRICS_HOME points the collector at another home folder (tests use a made-up one).
 const HOME = process.env.BOT_METRICS_HOME || os.homedir()
-const CACHE_VERSION = 9
+const CACHE_VERSION = 10
 export const STATE_DIR = path.join(HOME, '.orca', 'state', 'bot-metrics')
 // The version is in the file name, so two copies of the plugin on different versions keep their own cache.
 const CACHE_FILE = path.join(STATE_DIR, `cache-v${CACHE_VERSION}.json`)
@@ -517,6 +518,177 @@ async function readOmp(file: string, folderBot: string): Promise<Session | null>
   }
 }
 
+function fileUriToPath(uri: string): string {
+  if (!uri.startsWith('file://')) return uri
+  let s = uri.slice('file://'.length)
+  try {
+    s = decodeURIComponent(s)
+  } catch {
+    /* keep raw */
+  }
+  if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1)
+  return s
+}
+
+function agyBotOfUris(raw: unknown): string {
+  let uris: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      uris = JSON.parse(raw)
+    } catch {
+      return ''
+    }
+  }
+  if (!Array.isArray(uris)) return ''
+  for (const u of uris) {
+    const bot = botOfCwd(fileUriToPath(String(u ?? '')))
+    if (bot) return bot
+  }
+  return ''
+}
+
+function unwrapAgyArg(v: unknown): string {
+  if (typeof v !== 'string') return v == null ? '' : String(v)
+  try {
+    const parsed = JSON.parse(v)
+    return typeof parsed === 'string' ? parsed : v
+  } catch {
+    return v
+  }
+}
+
+function agyTool(name: string, args: Record<string, unknown>): [string, any] {
+  switch (name) {
+    case 'run_command':
+      return ['Bash', { command: unwrapAgyArg(args.CommandLine ?? args.command) }]
+    case 'read_file':
+      return ['Read', { file_path: unwrapAgyArg(args.Path ?? args.file_path) }]
+    case 'edit_file':
+      return ['Edit', {}]
+    case 'write_file':
+      return ['Write', {}]
+    case 'search_web':
+      return ['WebSearch', {}]
+    case 'invoke_subagent':
+      return ['Agent', {}]
+    case 'call_mcp_tool': {
+      const srv = unwrapAgyArg(args.ServerName)
+      const tool = unwrapAgyArg(args.ToolName)
+      return [srv || tool ? `mcp__${srv || 'mcp'}__${tool || 'tool'}` : 'mcp__mcp', {}]
+    }
+    default:
+      return [name || '?', {}]
+  }
+}
+
+/** One Antigravity transcript (`brain/<id>/.system_generated/logs/transcript.jsonl`). */
+async function readAntigravity(file: string, bot: string, sub: boolean, convId?: string): Promise<Session | null> {
+  const rows = new Map<string, DayModel>()
+  const seen = new Set<number>()
+  const votes = new Map<number, number>()
+  const queue: [string, any][] = []
+  const at = new Attributor()
+  let first: string | null = null
+  let last = ''
+  let wrote = false
+  let ws = ''
+  let t0 = 0
+  let t1 = 0
+  let lastModel = 'antigravity'
+  for await (const l of lines(file)) {
+    if (!ws) {
+      const w = WS_RE.exec(l)
+      if (w) ws = w[1]
+    }
+    let d: any
+    try {
+      d = JSON.parse(l)
+    } catch {
+      continue
+    }
+    const ms = d.created_at ? Date.parse(d.created_at) : 0
+    if (Number.isFinite(ms) && ms > 0) {
+      if (!t0) t0 = ms
+      t1 = ms
+    }
+    switch (d.type) {
+      case 'USER_INPUT': {
+        const content = typeof d.content === 'string' ? d.content : ''
+        if (l.length < 200_000) countPrs(l, votes)
+        if (first === null) first = content
+        at.add('Prompts', 'Messages', content.length)
+        break
+      }
+      case 'PLANNER_RESPONSE': {
+        if (typeof d.step_index === 'number') {
+          if (seen.has(d.step_index)) continue
+          seen.add(d.step_index)
+        }
+        const inp = d.input_tokens
+        const cr = d.cache_read_tokens ?? 0
+        const out = d.output_tokens
+        if (!Number.isFinite(ms) || ms <= 0 || typeof inp !== 'number' || typeof cr !== 'number' || typeof out !== 'number') continue
+        const model = typeof d.model === 'string' && d.model ? d.model : lastModel
+        lastModel = model
+        const own = emptyOwn()
+        if (typeof d.content === 'string' && d.content.length) {
+          own.Replies += d.content.length
+          last = d.content
+        }
+        if (typeof d.thinking === 'string' && d.thinking.length) own.Thinking += d.thinking.length
+        if (Array.isArray(d.tool_calls)) {
+          for (const tc of d.tool_calls) {
+            const argsObj = tc?.args && typeof tc.args === 'object' ? (tc.args as Record<string, unknown>) : {}
+            own['Tool calls'] += JSON.stringify(argsObj).length
+            const [name, input] = agyTool(String(tc?.name ?? ''), argsObj)
+            queue.push([name, input])
+            const cmd = typeof input?.command === 'string' ? input.command : ''
+            if (!wrote) wrote = writes(name, cmd)
+            countPrs(cmd ? cmd.slice(0, 4000) : JSON.stringify(argsObj).slice(0, 4000), votes)
+          }
+        }
+        const ctx = inp + cr
+        addRow(rows, ms, model, { inp, cw: 0, cr, out })
+        at.call(ms, ctx, out, own, cr)
+        break
+      }
+      case 'GENERIC': {
+        const [name, input] = queue.shift() ?? ['?', {}]
+        const len = typeof d.content === 'string' ? d.content.length : chars(d.content)
+        at.add(toolCat(name), toolKey(name, input), len)
+        break
+      }
+      case 'CHECKPOINT': {
+        const inp = d.input_tokens
+        const cr = typeof d.cache_read_tokens === 'number' ? d.cache_read_tokens : 0
+        const out = d.output_tokens
+        if (!Number.isFinite(ms) || ms <= 0 || typeof inp !== 'number' || typeof out !== 'number') continue
+        const model = typeof d.model === 'string' && d.model ? d.model : lastModel
+        lastModel = model
+        const own = emptyOwn()
+        if (typeof d.content === 'string' && d.content.length) own.Replies = d.content.length
+        addRow(rows, ms, model, { inp, cw: 0, cr, out })
+        at.call(ms, inp + cr, out, own, cr)
+        break
+      }
+      case 'SYSTEM_MESSAGE': {
+        const len = typeof d.content === 'string' ? d.content.length : chars(d.content)
+        at.add('Harness lists', 'System messages', len)
+        break
+      }
+      case 'ERROR_MESSAGE':
+      default:
+        break
+    }
+  }
+  if (!rows.size) return null
+  const id = convId || path.basename(path.dirname(path.dirname(path.dirname(file)))) || path.basename(file, '.jsonl')
+  return {
+    id, bot, prov: 'antigravity', ...classify(first ?? ''), rows: [...rows.values()], noreply: !wrote && last.slice(-200).includes('NO_REPLY'),
+    t0, t1, ws, pr: topVote(votes), sub, ...at.finish(dayOf)
+  }
+}
+
 function walk(dir: string, out: string[], sinceMs: number): void {
   let ents: fs.Dirent[]
   try {
@@ -624,7 +796,11 @@ export async function extraRoots(): Promise<Root[]> {
       /* no /home */
     }
     for (const home of [...users, path.join(base, 'root')]) {
-      if (fs.existsSync(path.join(home, '.claude', 'projects'))) roots.push({ home, host: d })
+      if (
+        fs.existsSync(path.join(home, '.claude', 'projects')) ||
+        fs.existsSync(path.join(home, '.config', 'orca', 'agy-sessions')) ||
+        fs.existsSync(path.join(home, '.gemini', 'antigravity-cli'))
+      ) roots.push({ home, host: d })
     }
   }
   return roots
@@ -633,7 +809,38 @@ export async function extraRoots(): Promise<Root[]> {
 // A bot's Claude Code folder: <home path>--orca-bots-<bot>, or the scratchpad of one of its sessions.
 const CLAUDE_BOT_RE = /--orca-bots-(.+?)(?:-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-scratchpad)?$/
 
-type Source = { file: string; bot: string; host: string; prov: Session['prov'] }
+type Source = { file: string; bot: string; host: string; prov: Session['prov']; sub?: boolean; id?: string }
+
+function agySessionDirs(home: string): string[] {
+  const realHome = home === os.homedir()
+  const agyRoots = [
+    path.join(home, 'AppData', 'Roaming', 'orca', 'agy-sessions'),
+    ...(realHome && process.env.APPDATA ? [path.join(process.env.APPDATA, 'orca', 'agy-sessions')] : []),
+    path.join(home, 'Library', 'Application Support', 'orca', 'agy-sessions'),
+    path.join(home, '.config', 'orca', 'agy-sessions'),
+    ...(realHome && process.env.XDG_CONFIG_HOME ? [path.join(process.env.XDG_CONFIG_HOME, 'orca', 'agy-sessions')] : [])
+  ]
+  const seen = new Set<string>()
+  const dirs: string[] = []
+  const addDir = (d: string) => {
+    const key = process.platform === 'win32' ? path.resolve(d).toLowerCase() : path.resolve(d)
+    if (seen.has(key)) return
+    seen.add(key)
+    dirs.push(d)
+  }
+  for (const root of agyRoots) {
+    let ents: fs.Dirent[]
+    try {
+      ents = fs.readdirSync(root, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of ents) if (e.isDirectory()) addDir(path.join(root, e.name))
+  }
+  const cliRoot = path.join(home, '.gemini', 'antigravity-cli')
+  if (fs.existsSync(cliRoot)) addDir(cliRoot)
+  return dirs
+}
 
 /** The transcript files of one home changed since `since`. */
 function sources(home: string, host: string, since: number): Source[] {
@@ -682,6 +889,42 @@ function sources(home: string, host: string, since: number): Source[] {
       }
     }
   }
+  // Antigravity: Orca agy-sessions/<hash>/ and ~/.gemini/antigravity-cli/, attributed via conversation_summaries.db.
+  for (const dir of agySessionDirs(home)) {
+    const dbPath = path.join(dir, 'conversation_summaries.db')
+    if (!fs.existsSync(dbPath)) continue
+    let db: DatabaseSync | null = null
+    let rows: Record<string, unknown>[] = []
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true })
+      rows = db
+        .prepare('SELECT conversation_id, workspace_uris, parent_conversation_id, nesting_depth FROM conversation_summaries')
+        .all() as Record<string, unknown>[]
+    } catch {
+      continue
+    } finally {
+      try {
+        db?.close()
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const r of rows) {
+      const bot = agyBotOfUris(r.workspace_uris)
+      if (!bot) continue
+      const cid = String(r.conversation_id ?? '')
+      if (!cid) continue
+      const f = path.join(dir, 'brain', cid, '.system_generated', 'logs', 'transcript.jsonl')
+      try {
+        if (fs.statSync(f).mtimeMs >= since) {
+          const sub = Boolean(r.parent_conversation_id) || Number(r.nesting_depth) > 0
+          files.push({ file: f, bot, host, prov: 'antigravity', sub, id: cid })
+        }
+      } catch {
+        /* gone */
+      }
+    }
+  }
   return files
 }
 
@@ -715,7 +958,7 @@ export async function scan(
   let reused = 0
   let dirty = 0
   let told = Date.now()
-  for (const { file, bot, host, prov } of files) {
+  for (const { file, bot, host, prov, sub, id } of files) {
     if (shouldStop?.()) break
     if (onProgress && Date.now() - told >= 1000) {
       told = Date.now()
@@ -736,7 +979,14 @@ export async function scan(
     } else {
       let s: Session | null = null
       try {
-        s = prov === 'codex' ? await readCodex(file) : prov === 'omp' ? await readOmp(file, bot) : await readClaude(file, bot)
+        s =
+          prov === 'codex'
+            ? await readCodex(file)
+            : prov === 'omp'
+              ? await readOmp(file, bot)
+              : prov === 'antigravity'
+                ? await readAntigravity(file, bot, Boolean(sub), id)
+                : await readClaude(file, bot)
       } catch {
         s = null
       }
