@@ -17,7 +17,7 @@ export type Totals = {
 /** Tokens by category (attrib.ts CATS). */
 export type Cats = Record<string, number>
 export type Group = { key: string; total: number; fresh: number; out: number; sessions: number; calls: number; noreply: number; noreplyTokens: number; avg: number; cats: Cats }
-export type TopSession = { id: string; bot: string; kind: string; project: string; model: string; total: number; calls: number; start: number; noreply: boolean; pr: number; startup: number; cats: Cats }
+export type TopSession = { id: string; bot: string; prov: Session['prov']; kind: string; project: string; model: string; total: number; calls: number; start: number; noreply: boolean; pr: number; startup: number; cats: Cats }
 export type Flow = {
   project: string
   opened: number
@@ -705,7 +705,7 @@ export function build(input: BuildInput): Summary {
       }
       const m = byModel.get(sl.model)
       if (m) m.sessions += 1
-      top.push({ id: s.id, bot: botName(s.bot), kind: kindLabel(s.kind), project: s.project, model: sl.model, total: all, calls: sl.tok.calls, start: s.t0, noreply: s.noreply, pr: s.pr, startup: s.startup, cats })
+      top.push({ id: s.id, bot: botName(s.bot), prov: s.prov, kind: kindLabel(s.kind), project: s.project, model: sl.model, total: all, calls: sl.tok.calls, start: s.t0, noreply: s.noreply, pr: s.pr, startup: s.startup, cats })
     }
     // PR cost uses the whole session (a run belongs to one PR), not only the part inside the window.
     if (s.project && s.kind.startsWith('station:')) {
