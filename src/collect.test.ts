@@ -463,3 +463,15 @@ test('an Antigravity run that writes via run_command before NO_REPLY is not coun
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('an Antigravity run that calls orca orchestration reply before NO_REPLY is not counted as empty', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addAntigravity(home, now, { command: 'orca orchestration reply --id msg_1 --body "done"' })
+  try {
+    const main = (await scan(30, home)).sessions.find((s) => s.id === 'conv-bot')!
+    assert.equal(main.noreply, false)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})

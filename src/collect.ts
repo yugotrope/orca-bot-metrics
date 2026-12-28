@@ -75,7 +75,7 @@ const PR_RES = [/verdict\.sh (\d{1,5}) /g, /pull\/(\d{1,5})/g, /\bPR=(\d{1,5})\b
 // A run "found no work" only when it ended with NO_REPLY and changed nothing on the way: no file edits, commits, pushes,
 // issue/PR writes, messages or stage changes. Runs that report and then end with NO_REPLY (review, QA, triage) did work.
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'])
-const WRITE_RE = /\b(?:git\s+(?:commit|push|merge|rebase|tag)\b|gh\s+(?:issue|pr)\s+(?:create|comment|edit|close|reopen|merge|review|ready|lock)\b|gh\s+(?:label|release)\s+(?:create|edit|delete|upload)\b|gh\s+api\b[^|;&]*(?:-X|--method)\s*(?:POST|PATCH|PUT|DELETE)\b|orca\s+(?:bot\s+(?:reply|item)|orchestration\s+send)\b|(?:verdict|stage|label|open-pr|ship|escalate|gate)\.sh\b)/
+const WRITE_RE = /\b(?:git\s+(?:commit|push|merge|rebase|tag)\b|gh\s+(?:issue|pr)\s+(?:create|comment|edit|close|reopen|merge|review|ready|lock)\b|gh\s+(?:label|release)\s+(?:create|edit|delete|upload)\b|gh\s+api\b[^|;&]*(?:-X|--method)\s*(?:POST|PATCH|PUT|DELETE)\b|orca\s+(?:bot\s+(?:reply|item)|orchestration\s+(?:send|reply))\b|(?:verdict|stage|label|open-pr|ship|escalate|gate)\.sh\b)/
 /** Whether one tool call changes something outside the run's own context. */
 export function writes(name: string, input: string): boolean {
   return WRITE_TOOLS.has(name) || WRITE_RE.test(input)
@@ -620,14 +620,12 @@ async function readAntigravity(file: string, bot: string, sub: boolean, convId?:
         break
       }
       case 'PLANNER_RESPONSE': {
-        if (typeof d.step_index === 'number') {
-          if (seen.has(d.step_index)) continue
-          seen.add(d.step_index)
-        }
+        if (typeof d.step_index === 'number' && seen.has(d.step_index)) continue
         const inp = d.input_tokens
         const cr = d.cache_read_tokens ?? 0
         const out = d.output_tokens
         if (!Number.isFinite(ms) || ms <= 0 || typeof inp !== 'number' || typeof cr !== 'number' || typeof out !== 'number') continue
+        if (typeof d.step_index === 'number') seen.add(d.step_index)
         const model = typeof d.model === 'string' && d.model ? d.model : lastModel
         lastModel = model
         const own = emptyOwn()

@@ -1586,7 +1586,8 @@
   function provTag(p, cls = '') {
     const raw = String(p || '').trim()
     if (!raw) return ''
-    const hit = PROV[raw.toLowerCase()]
+    const key = raw.toLowerCase()
+    const hit = Object.hasOwn(PROV, key) ? PROV[key] : null
     const label = hit ? hit[0] : raw
     const style = hit ? ` style="--pc:${hit[1]}"` : ''
     const unk = hit ? '' : ' prov-unk'
