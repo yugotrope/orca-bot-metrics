@@ -1,4 +1,4 @@
-// Collector: reads each bot's Claude Code, Codex, omp and Antigravity transcripts plus every project's factory run log,
+// Collector: reads each bot's Claude Code, Codex, omp and Antigravity transcripts, all local Pi sessions, plus every project's factory run log,
 // and builds the numbers the panel shows. Pure Node, no Orca API, so it can be tested on its own.
 // Only numbers and short titles leave this file: prompt and reply text is never stored.
 import { execFile } from 'node:child_process'
@@ -15,7 +15,7 @@ export type DayModel = Tok & { day: string; model: string }
 export type Session = {
   id: string
   bot: string
-  prov: 'claude' | 'codex' | 'omp' | 'antigravity'
+  prov: 'claude' | 'codex' | 'omp' | 'antigravity' | 'pi'
   kind: string // station:<name> | chat
   project: string // factory project name, or ''
   projectPath: string
@@ -44,7 +44,7 @@ export type { Run }
 
 // BOT_METRICS_HOME points the collector at another home folder (tests use a made-up one).
 const HOME = process.env.BOT_METRICS_HOME || os.homedir()
-const CACHE_VERSION = 10
+const CACHE_VERSION = 11
 export const STATE_DIR = path.join(HOME, '.orca', 'state', 'bot-metrics')
 // The version is in the file name, so two copies of the plugin on different versions keep their own cache.
 const CACHE_FILE = path.join(STATE_DIR, `cache-v${CACHE_VERSION}.json`)
@@ -420,7 +420,9 @@ async function readOmp(file: string, folderBot: string): Promise<Session | null>
   let ws = ''
   let t0 = 0
   let t1 = 0
+  let lineNo = 0
   for await (const l of lines(file)) {
+    lineNo++
     if (!ws) {
       const w = WS_RE.exec(l)
       if (w) ws = w[1]
@@ -514,6 +516,161 @@ async function readOmp(file: string, folderBot: string): Promise<Session | null>
   }
   return {
     id, bot, prov: 'omp', ...classify(first ?? ''), rows: [...rows.values()], noreply: !wrote && last.slice(-200).includes('NO_REPLY'),
+    t0, t1, ws, pr: topVote(votes), sub: false, ...at.finish(dayOf)
+  }
+}
+
+function sameDir(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    const r = path.resolve(p).replace(/[\\/]+$/, '')
+    return process.platform === 'win32' ? r.toLowerCase() : r
+  }
+  return norm(a) === norm(b)
+}
+
+function piProjectOfCwd(cwd: string, home: string): string {
+  const trimmed = cwd.trim().replace(/[\\/]+$/, '')
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return ''
+  if (sameDir(trimmed, home)) return ''
+  if (/[\\/]\.orca[\\/](?:threads|bots)(?:[\\/]|$)/.test(trimmed)) return ''
+  return baseName(trimmed)
+}
+
+/**
+ * One Pi session file (~/.pi/agent/sessions/<encoded-cwd>/<time>_<id>.jsonl).
+ * Includes all local sessions (Orca bots, Orca threads, and project workspaces) and preserves `provider/model` naming.
+ */
+async function readPi(file: string, folderBot: string, home: string): Promise<Session | null> {
+  const seen = new Map<string, { ms: number; model: string; u: Record<string, number> }>()
+  const votes = new Map<number, number>()
+  const tools = new Map<string, [string, any]>()
+  const at = new Attributor()
+  let lastCallId = ''
+  let wrote = false
+  let bot = folderBot || 'pi'
+  let cwd = ''
+  let id = path.basename(file, '.jsonl')
+  let activeProvider = ''
+  let activeModel = ''
+  let first: string | null = null
+  let last = ''
+  let ws = ''
+  let t0 = 0
+  let t1 = 0
+  let lineNo = 0
+  for await (const l of lines(file)) {
+    lineNo++
+    if (!ws) {
+      const w = WS_RE.exec(l)
+      if (w) ws = w[1]
+    }
+    let d: any
+    try {
+      d = JSON.parse(l)
+    } catch {
+      continue
+    }
+    const rawMs = d.timestamp ? Date.parse(d.timestamp) : typeof d.message?.timestamp === 'number' ? d.message.timestamp : 0
+    const ms = Number.isFinite(rawMs) && rawMs > 0 ? rawMs : 0
+    if (ms) {
+      if (!t0) t0 = ms
+      t1 = ms
+    }
+    switch (d.type) {
+      case 'session':
+        if (typeof d.id === 'string' && d.id) id = d.id
+        if (typeof d.cwd === 'string' && d.cwd.trim()) {
+          cwd = d.cwd
+          bot = botOfCwd(d.cwd) || 'pi'
+        }
+        continue
+      case 'model_change':
+        if (typeof d.provider === 'string' && d.provider.trim()) activeProvider = d.provider.trim()
+        if (typeof d.modelId === 'string' && d.modelId.trim()) activeModel = d.modelId.trim()
+        else if (typeof d.model === 'string' && d.model.trim()) activeModel = d.model.trim()
+        continue
+      case 'custom':
+        if (d.customType === 'date-cwd-reminder') at.add('Harness lists', 'Reminders', String(d.data?.reminder ?? '').length)
+        continue
+      case 'custom_message':
+        at.add('Harness lists', String(d.customType ?? 'Notices').slice(0, 40), typeof d.content === 'string' ? d.content.length : chars(d.content))
+        continue
+      case 'compaction':
+        continue
+      case 'message':
+        break
+      default:
+        continue
+    }
+    const m = d.message ?? {}
+    const c = m.content
+    if (m.role === 'system') continue
+    if (m.role === 'user') {
+      if (l.length < 200_000) countPrs(l, votes)
+      if (first === null) first = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x: any) => x?.text ?? '').join(' ') : ''
+      at.add('Prompts', 'Messages', chars(c))
+      continue
+    }
+    if (m.role === 'fileMention') {
+      for (const f of Array.isArray(m.files) ? m.files : []) at.add('File reads', baseName(String(f?.path ?? '')) || 'Mention', String(f?.content ?? '').length)
+      continue
+    }
+    if (m.role === 'toolResult') {
+      const [name, input] = tools.get(m.toolCallId) ?? ompTool(String(m.toolName ?? '?'), {})
+      at.add(toolCat(name), toolKey(name, input), chars(c))
+      continue
+    }
+    if (m.role !== 'assistant') {
+      at.add('Harness lists', 'Notices', chars(c))
+      continue
+    }
+    const own = emptyOwn()
+    if (Array.isArray(c)) {
+      for (const b of c) {
+        if (b?.type === 'text' && typeof b.text === 'string') {
+          last = b.text
+          own.Replies += b.text.length
+        } else if (b?.type === 'thinking') own.Thinking += (typeof b.thinking === 'string' ? b.thinking.length : 0) || 300
+        else if (b?.type === 'toolCall') {
+          const input = JSON.stringify(b.arguments ?? {})
+          own['Tool calls'] += input.length
+          const [name, args] = ompTool(String(b.name ?? ''), b.arguments)
+          tools.set(b.id, [name, args])
+          if (!wrote) wrote = writes(name, typeof args?.command === 'string' ? args.command : '')
+          countPrs(input.slice(0, 4000), votes)
+        }
+      }
+    }
+    const u = m.usage
+    if (!u || !ms) continue
+    const inp = u.input ?? 0
+    const cw = u.cacheWrite ?? 0
+    const cr = u.cacheRead ?? 0
+    const out = u.output ?? 0
+    const ctx = inp + cw + cr
+    if (ctx + out <= 0) continue
+    const key = m.responseId ?? d.id ?? `#${lineNo}`
+    const provName = typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : activeProvider
+    const rawModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim() : activeModel
+    const mdl = provName && rawModel && !rawModel.includes('/') ? `${provName}/${rawModel}` : rawModel || provName || '?'
+    if (!seen.has(key)) {
+      seen.set(key, { ms, model: mdl, u })
+      at.call(ms, ctx, out, own, cr)
+      lastCallId = key
+    } else if (key === lastCallId) {
+      seen.get(key)!.u = u
+      at.touchLast(out, own)
+    }
+  }
+  if (!seen.size) return null
+  const rows = new Map<string, DayModel>()
+  for (const { ms, model, u } of seen.values()) {
+    addRow(rows, ms, model, { inp: u.input ?? 0, cw: u.cacheWrite ?? 0, cr: u.cacheRead ?? 0, out: u.output ?? 0 })
+  }
+  const cl = classify(first ?? '')
+  if (!cl.project && bot === 'pi' && cwd) cl.project = piProjectOfCwd(cwd, home)
+  return {
+    id, bot, prov: 'pi', ...cl, rows: [...rows.values()], noreply: !wrote && last.slice(-200).includes('NO_REPLY'),
     t0, t1, ws, pr: topVote(votes), sub: false, ...at.finish(dayOf)
   }
 }
@@ -797,7 +954,8 @@ export async function extraRoots(): Promise<Root[]> {
       if (
         fs.existsSync(path.join(home, '.claude', 'projects')) ||
         fs.existsSync(path.join(home, '.config', 'orca', 'agy-sessions')) ||
-        fs.existsSync(path.join(home, '.gemini', 'antigravity-cli'))
+        fs.existsSync(path.join(home, '.gemini', 'antigravity-cli')) ||
+        fs.existsSync(path.join(home, '.pi', 'agent', 'sessions'))
       ) roots.push({ home, host: d })
     }
   }
@@ -807,7 +965,7 @@ export async function extraRoots(): Promise<Root[]> {
 // A bot's Claude Code folder: <home path>--orca-bots-<bot>, or the scratchpad of one of its sessions.
 const CLAUDE_BOT_RE = /--orca-bots-(.+?)(?:-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-scratchpad)?$/
 
-type Source = { file: string; bot: string; host: string; prov: Session['prov']; sub?: boolean; id?: string }
+type Source = { file: string; bot: string; host: string; home: string; prov: Session['prov']; sub?: boolean; id?: string }
 
 function agySessionDirs(home: string): string[] {
   const realHome = home === os.homedir()
@@ -855,11 +1013,11 @@ function sources(home: string, host: string, since: number): Source[] {
     if (!m) continue
     const list: string[] = []
     walk(path.join(claudeRoot, d), list, since)
-    for (const f of list) files.push({ file: f, bot: m[1], host, prov: 'claude' })
+    for (const f of list) files.push({ file: f, bot: m[1], host, home, prov: 'claude' })
   }
   const codex: string[] = []
   walk(path.join(home, '.codex', 'sessions'), codex, since)
-  for (const f of codex) files.push({ file: f, bot: '', host, prov: 'codex' })
+  for (const f of codex) files.push({ file: f, bot: '', host, home, prov: 'codex' })
   // omp: one folder per working folder (`-.orca-bots-<bot>` for ~/.orca/bots/<bot>), session files at its top.
   const ompRoot = path.join(home, '.omp', 'agent', 'sessions')
   let omp: string[] = []
@@ -881,7 +1039,35 @@ function sources(home: string, host: string, since: number): Source[] {
       if (!n.endsWith('.jsonl')) continue
       const f = path.join(ompRoot, d, n)
       try {
-        if (fs.statSync(f).mtimeMs >= since) files.push({ file: f, bot: m[1], host, prov: 'omp' })
+        if (fs.statSync(f).mtimeMs >= since) files.push({ file: f, bot: m[1], host, home, prov: 'omp' })
+      } catch {
+        /* gone */
+      }
+    }
+  }
+  // Pi: all local sessions under ~/.pi/agent/sessions/<encoded-cwd>/*.jsonl (bots, Orca threads, and workspaces).
+  const piRoot = path.join(home, '.pi', 'agent', 'sessions')
+  let piDirs: fs.Dirent[] = []
+  try {
+    piDirs = fs.readdirSync(piRoot, { withFileTypes: true })
+  } catch {
+    /* no Pi sessions */
+  }
+  for (const d of piDirs) {
+    if (!d.isDirectory()) continue
+    const m = /-\.orca-bots-(.+?)(?:--)?$/.exec(d.name)
+    const folderBot = m ? m[1] : ''
+    let names: string[] = []
+    try {
+      names = fs.readdirSync(path.join(piRoot, d.name))
+    } catch {
+      continue
+    }
+    for (const n of names) {
+      if (!n.endsWith('.jsonl')) continue
+      const f = path.join(piRoot, d.name, n)
+      try {
+        if (fs.statSync(f).mtimeMs >= since) files.push({ file: f, bot: folderBot, host, home, prov: 'pi' })
       } catch {
         /* gone */
       }
@@ -916,7 +1102,7 @@ function sources(home: string, host: string, since: number): Source[] {
       try {
         if (fs.statSync(f).mtimeMs >= since) {
           const sub = Boolean(r.parent_conversation_id) || Number(r.nesting_depth) > 0
-          files.push({ file: f, bot, host, prov: 'antigravity', sub, id: cid })
+          files.push({ file: f, bot, host, home, prov: 'antigravity', sub, id: cid })
         }
       } catch {
         /* gone */
@@ -956,7 +1142,7 @@ export async function scan(
   let reused = 0
   let dirty = 0
   let told = Date.now()
-  for (const { file, bot, host, prov, sub, id } of files) {
+  for (const { file, bot, host, home: rootHome, prov, sub, id } of files) {
     if (shouldStop?.()) break
     if (onProgress && Date.now() - told >= 1000) {
       told = Date.now()
@@ -984,7 +1170,9 @@ export async function scan(
               ? await readOmp(file, bot)
               : prov === 'antigravity'
                 ? await readAntigravity(file, bot, Boolean(sub), id)
-                : await readClaude(file, bot)
+                : prov === 'pi'
+                  ? await readPi(file, bot, rootHome)
+                  : await readClaude(file, bot)
       } catch {
         s = null
       }

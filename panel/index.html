@@ -433,7 +433,7 @@
       'hint.milestones': 'milestones', 'hint.artifacts': 'artifacts', 'hint.runs': 'runs', 'hint.prs': 'PRs', 'hint.refresh': 'refresh',
       'body.retry': 'Try again', 'body.loading': "Reading the bots' transcripts… the first scan takes a few seconds.",
       'body.noRuns': 'No runs', 'body.noRuns.title': 'No bot runs found',
-      'body.noRuns.body': 'Bot Metrics reads Orca bot transcripts from Claude Code (<code>~/.claude/projects/*--orca-bots-*</code>), Codex and omp (<code>~/.orca/bots/&lt;bot&gt;</code>), and Antigravity (Orca <code>agy-sessions</code>). Run a bot, then refresh.',
+      'body.noRuns.body': 'Bot Metrics reads Orca bot transcripts from Claude Code (<code>~/.claude/projects/*--orca-bots-*</code>), Codex and omp (<code>~/.orca/bots/&lt;bot&gt;</code>), Antigravity (Orca <code>agy-sessions</code>), and Pi (<code>~/.pi/agent/sessions</code>). Run a bot or Pi session, then refresh.',
       'err.notInOrca': 'Not running inside Orca.', 'err.couldNotRead': 'Could not read the numbers.',
       'err.runGone': 'That run is no longer in the scanned span.',
       'cat.Startup context': 'Startup context', 'cat.Shell output': 'Shell output', 'cat.Harness lists': 'Harness lists',
@@ -684,7 +684,7 @@
       'hint.milestones': '里程碑', 'hint.artifacts': '产物', 'hint.runs': '运行', 'hint.prs': 'PR', 'hint.refresh': '刷新',
       'body.retry': '重试', 'body.loading': '正在读取 Bot 的转录记录…首次扫描需要几秒钟。',
       'body.noRuns': '没有运行', 'body.noRuns.title': '未找到 Bot 运行',
-      'body.noRuns.body': 'Bot Metrics 会读取 Orca Bot 的转录记录，包括 Claude Code（<code>~/.claude/projects/*--orca-bots-*</code>）、Codex 与 omp（<code>~/.orca/bots/&lt;bot&gt;</code>），以及 Antigravity（Orca <code>agy-sessions</code>）。运行一个 Bot，然后刷新。',
+      'body.noRuns.body': 'Bot Metrics 会读取 Orca Bot 的转录记录，包括 Claude Code（<code>~/.claude/projects/*--orca-bots-*</code>）、Codex 与 omp（<code>~/.orca/bots/&lt;bot&gt;</code>）、Antigravity（Orca <code>agy-sessions</code>），以及 Pi（<code>~/.pi/agent/sessions</code>）。运行一个 Bot 或 Pi 会话，然后刷新。',
       'err.notInOrca': '当前不在 Orca 中运行。', 'err.couldNotRead': '无法读取数据。',
       'err.runGone': '该运行已不在扫描范围内。',
       'cat.Startup context': '启动上下文', 'cat.Shell output': 'Shell 输出', 'cat.Harness lists': 'Harness 列表',
@@ -1581,7 +1581,8 @@
     claude: ['Claude', 'var(--org)'],
     codex: ['Codex', 'var(--grn)'],
     omp: ['omp', 'var(--tea)'],
-    antigravity: ['Antigravity', 'var(--vio)']
+    antigravity: ['Antigravity', 'var(--vio)'],
+    pi: ['Pi', 'var(--yel)']
   }
   function provTag(p, cls = '') {
     const raw = String(p || '').trim()

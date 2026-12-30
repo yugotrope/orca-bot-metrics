@@ -18,7 +18,7 @@ orca plugin install ngoclinh93qt/orca-bot-metrics --approve <fingerprint>
 orca plugin open ngoclinh93qt.bot-metrics --panel bot-metrics
 ```
 
-Needs Orca 1.4.248 or newer and bots that run Claude Code, Codex, omp or Antigravity. The panel follows Orca's language:
+Needs Orca 1.4.248 or newer and bots that run Claude Code, Codex, omp, Antigravity or Pi. The panel follows Orca's language:
 English or Simplified Chinese, and English for any other. The full guide, with the
 Canvas set-up, updates and troubleshooting, is in [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -178,6 +178,8 @@ The worker (`src/worker.ts`) only reads files on this machine and sends nothing 
   own side calls, such as job captions, are not counted)
 - Antigravity bot transcripts in Orca's `agy-sessions` folder (and `~/.gemini/antigravity-cli`), strictly filtered
   via `conversation_summaries.db` to conversations whose workspace is `~/.orca/bots/<bot>`
+- Pi transcripts in `~/.pi/agent/sessions/<encoded-cwd>/*.jsonl` (all local Pi sessions: Orca bots, Orca threads,
+  and project workspaces; each model reply counted once by response id, keeping `provider/model` naming)
 - `<project>/.git/factory/runs.jsonl` of every project a station run names in its prompt (optional:
   without it the Canvas and PR views say so and everything else works)
 - `<project>/factory/changelog/*.md`, the first line of each, as Notes (optional, `bot-changes/1`, last 30 days)
@@ -197,7 +199,7 @@ a file's base name), never prompt or reply text.
 ## Files
 
 - `src/attrib.ts` splits each call's context (pure, no I/O)
-- `src/collect.ts` reads Claude Code, Codex, omp and Antigravity transcripts and run logs
+- `src/collect.ts` reads Claude Code, Codex, omp, Antigravity and Pi transcripts and run logs
 - `src/summary.ts` builds the tables, the timeline, the savings ideas and a run's replay
 - `src/runlog.ts` reads the run log standard (and older factory lines)
 - `src/canvas.ts` builds the canvas: stages, tasks, moves and each bot's runs

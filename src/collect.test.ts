@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
 import { baseName, commandWord } from './attrib'
 import { botName, botOfCwd, extraRoots, olderCaches, parseWslList, readRuns, scan, writes, wsl, type Session } from './collect'
-import { addAntigravity, addOmp, makeHome } from './fixture'
+import { addAntigravity, addOmp, addPi, makeHome } from './fixture'
 import { build } from './summary'
 
 test('counts each reply once, splits Codex cached input, and joins a run to its PR', async () => {
@@ -471,6 +471,110 @@ test('an Antigravity run that calls orca orchestration reply before NO_REPLY is 
   try {
     const main = (await scan(30, home)).sessions.find((s) => s.id === 'conv-bot')!
     assert.equal(main.noreply, false)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('reads all local Pi sessions: bot vs non-bot attribution, provider/model switching, tools, system ignore, and responseId dedup', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addPi(home, now)
+  try {
+    const { sessions } = await scan(30, home)
+    const pi = sessions.filter((s) => s.prov === 'pi')
+    assert.equal(pi.length, 3)
+
+    const botRun = pi.find((s) => s.id === 's-pi-bot')!
+    assert.equal(botRun.bot, 'rem')
+    assert.equal(botRun.project, '')
+    assert.equal(botRun.noreply, true)
+    assert.equal(botRun.pr, 15)
+    assert.equal(botRun.startup, 3000)
+    // Call 1 (deepseek/deepseek-flash): 1000+200+1800+80 = 3080 (deduped)
+    // Call 2 (anthropic/claude-sonnet-4-5): 200+0+3400+50 = 3650
+    const byModel = botRun.rows.map((r) => [r.model, r.inp, r.cw, r.cr, r.out, r.calls]).sort()
+    assert.deepEqual(byModel, [
+      ['anthropic/claude-sonnet-4-5', 200, 0, 3400, 50, 1],
+      ['deepseek/deepseek-flash', 1000, 200, 1800, 80, 1]
+    ])
+    const b = flat(botRun)
+    const sum = Object.values(b).reduce((a, v) => a + v[1], 0)
+    assert.ok(Math.abs(sum - 6730) <= Object.keys(b).length, `sum ${sum}`)
+    assert.ok(b['File reads|app.ts'], Object.keys(b).join(','))
+    assert.ok(b['Shell output|gh pr'], Object.keys(b).join(','))
+    assert.ok(b['Other tools|codemode'], Object.keys(b).join(','))
+    // role: 'system' must be ignored (no Harness lists|Notices).
+    assert.equal(b['Harness lists|Notices'], undefined)
+
+    const threadRun = pi.find((s) => s.id === 's-pi-thread')!
+    assert.equal(threadRun.bot, 'pi')
+    assert.equal(threadRun.project, '')
+    assert.deepEqual(threadRun.rows.map((r) => [r.model, r.inp, r.cr, r.out]), [['deepseek/deepseek-v4-pro', 500, 1500, 40]])
+
+    const wsRun = pi.find((s) => s.id === 's-pi-ws')!
+    assert.equal(wsRun.bot, 'pi')
+    assert.equal(wsRun.project, 'CodeReviewer')
+    assert.equal(wsRun.projectPath, '')
+    assert.deepEqual(wsRun.rows.map((r) => [r.model, r.inp, r.cw, r.cr, r.out]), [['anthropic/claude-sonnet-4-5', 800, 100, 1100, 60]])
+
+    const summary = build({ sessions, runs: {}, days: 7, now, markers: [], scan: null, scanning: false })
+    assert.equal(summary.byBot.find((g) => g.key === 'Pi')?.total, 2040 + 2060)
+    assert.equal(summary.byBot.find((g) => g.key === 'Rem')?.total, 6730)
+    assert.equal(summary.byModel.find((g) => g.key === 'deepseek/deepseek-flash')?.total, 3080)
+    assert.equal(summary.byModel.find((g) => g.key === 'deepseek/deepseek-v4-pro')?.total, 2040)
+    assert.equal(summary.byModel.find((g) => g.key === 'anthropic/claude-sonnet-4-5')?.total, 3650 + 2060)
+    const topPi = summary.top.find((r) => r.id === 's-pi-bot')!
+    assert.equal(topPi.prov, 'pi')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a Pi run that writes via edit, write, or bash commit before NO_REPLY is not counted as empty', async () => {
+  const now = Date.now()
+  for (const opts of [{ writeTool: 'edit' as const }, { writeTool: 'write' as const }, { command: 'git commit -m "fix"' }]) {
+    const { home } = makeHome(now)
+    addPi(home, now, { ...opts, onlyBot: true })
+    try {
+      const pi = (await scan(30, home)).sessions.find((s) => s.id === 's-pi-bot')!
+      assert.equal(pi.noreply, false)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('Pi ignores zero-token error turns, uses line-counter fallback, and does not misattribute non-bot orca-bots-* workspaces', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const t = now - 600_000
+  const dir = path.join(home, '.pi', 'agent', 'sessions', '--D--Coding-orca-bots-demo--')
+  fs.mkdirSync(dir, { recursive: true })
+  const rows = [
+    { type: 'session', version: 3, id: 's-pi-edge', timestamp: iso(t), cwd: 'D:\\Coding\\orca-bots-demo' },
+    { type: 'model_change', id: 'mc1', timestamp: iso(t), provider: 'deepseek', modelId: 'deepseek-flash' },
+    { type: 'message', id: 'u1', timestamp: iso(t + 100), message: { role: 'user', content: [{ type: 'text', text: 'Run check' }] } },
+    // Initial zero-token error turn: must not set startup=0 or count as a call.
+    { type: 'message', id: 'err0', timestamp: iso(t + 200), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', stopReason: 'error', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, content: [] } },
+    // First real call (missing both responseId and d.id -> line-counter fallback).
+    { type: 'message', timestamp: iso(t + 500), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', usage: { input: 1000, output: 50, cacheRead: 2000, cacheWrite: 0 }, content: [{ type: 'text', text: 'step 1' }] } },
+    // Mid-session zero-token error turn: must not trigger a false compaction or inflate calls.
+    { type: 'message', id: 'err1', timestamp: iso(t + 800), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', stopReason: 'aborted', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, content: [] } },
+    // Second real call (also missing responseId and d.id -> must NOT collide with first real call).
+    { type: 'message', timestamp: iso(t + 1200), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', usage: { input: 200, output: 40, cacheRead: 3000, cacheWrite: 0 }, content: [{ type: 'text', text: 'step 2' }] } }
+  ]
+  fs.writeFileSync(path.join(dir, '2026-12-30T06-30-00-000Z_s-pi-edge.jsonl'), rows.map((x) => JSON.stringify(x)).join('\n') + '\n')
+  try {
+    const { sessions } = await scan(30, home)
+    const s = sessions.find((x) => x.id === 's-pi-edge')!
+    assert.ok(s)
+    assert.equal(s.bot, 'pi')
+    assert.equal(s.project, 'orca-bots-demo')
+    assert.equal(s.startup, 3000)
+    assert.equal(s.compactions, 0)
+    assert.deepEqual(s.rows.map((r) => [r.model, r.inp, r.cr, r.out, r.calls]), [['deepseek/deepseek-flash', 1200, 5000, 90, 2]])
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
