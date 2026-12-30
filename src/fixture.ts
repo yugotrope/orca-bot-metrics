@@ -159,3 +159,75 @@ export function addAntigravity(
     { step_index: 1, type: 'PLANNER_RESPONSE', created_at: iso(t + 1000), model: 'gemini-4-neon-medium', input_tokens: 5000, cache_read_tokens: 0, output_tokens: 100, content: 'hi' }
   ])
 }
+
+/** Pi sessions under ~/.pi/agent/sessions/: a multi-provider workspace session, an Orca thread session, and an Orca bot session. */
+export function addPi(
+  home: string,
+  now: number,
+  opts: { command?: string; writeTool?: 'edit' | 'write'; onlyBot?: boolean } = {}
+): void {
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const t = now - 900_000
+  const command = opts.command ?? 'gh pr checkout 15'
+  const usage = (input: number, cacheWrite: number, cacheRead: number, output: number) => ({
+    input, output, cacheRead, cacheWrite, reasoning: 10, totalTokens: input + output + cacheRead + cacheWrite
+  })
+
+  const sessionsRoot = path.join(home, '.pi', 'agent', 'sessions')
+  const writeSession = (folder: string, fileName: string, rows: unknown[]) => {
+    const dir = path.join(sessionsRoot, folder)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, fileName), rows.map((x) => JSON.stringify(x)).join('\n') + '\n')
+  }
+
+  // Never read non-session config/credential files placed under ~/.pi/agent/.
+  fs.mkdirSync(path.join(home, '.pi', 'agent'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.pi', 'agent', 'auth.json'), '{"secret":"do-not-read"}')
+
+  // 1. Bot Pi session (~/.orca/bots/rem)
+  const botToolCalls: unknown[] = [
+    { type: 'thinking', thinking: 'checking pr' },
+    { type: 'toolCall', id: 'p_tc1', name: 'read', arguments: { path: 'D:\\Coding\\CodeReviewer\\src\\app.ts' } },
+    { type: 'toolCall', id: 'p_tc2', name: 'bash', arguments: { command } },
+    { type: 'toolCall', id: 'p_tc3', name: 'codemode', arguments: { code: 'return 1' } }
+  ]
+  if (opts.writeTool) {
+    botToolCalls.push({ type: 'toolCall', id: 'p_tc4', name: opts.writeTool, arguments: { path: 'D:\\Coding\\CodeReviewer\\src\\app.ts' } })
+  }
+  const botRows: unknown[] = [
+    { type: 'session', version: 3, id: 's-pi-bot', timestamp: iso(t), cwd: 'C:\\Users\\x\\.orca\\bots\\rem' },
+    { type: 'model_change', id: 'mc1', timestamp: iso(t), provider: 'deepseek', modelId: 'deepseek-flash' },
+    { type: 'thinking_level_change', id: 'tlc1', timestamp: iso(t), thinkingLevel: 'high' },
+    // System message must be ignored (not counted as Harness lists / Notices).
+    { type: 'message', id: 'sys1', timestamp: iso(t + 50), message: { role: 'system', content: 'x'.repeat(2000) } },
+    { type: 'message', id: 'u1', timestamp: iso(t + 100), message: { role: 'user', content: [{ type: 'text', text: 'Check pr#15 status.' }] } },
+    { type: 'message', id: 'a1', timestamp: iso(t + 1000), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', responseId: 'resp-1', usage: usage(1000, 200, 1800, 80), content: botToolCalls } },
+    // Duplicate responseId: must count once.
+    { type: 'message', id: 'a1-dup', timestamp: iso(t + 1000), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', responseId: 'resp-1', usage: usage(1000, 200, 1800, 80), content: [{ type: 'text', text: 'dup' }] } },
+    { type: 'message', id: 'tr1', timestamp: iso(t + 1200), message: { role: 'toolResult', toolCallId: 'p_tc1', toolName: 'read', content: [{ type: 'text', text: 'r'.repeat(300) }] } },
+    { type: 'message', id: 'tr2', timestamp: iso(t + 1300), message: { role: 'toolResult', toolCallId: 'p_tc2', toolName: 'bash', content: [{ type: 'text', text: 'b'.repeat(400) }] } },
+    { type: 'message', id: 'tr3', timestamp: iso(t + 1400), message: { role: 'toolResult', toolCallId: 'p_tc3', toolName: 'codemode', content: [{ type: 'text', text: 'c'.repeat(200) }] } },
+    ...(opts.writeTool ? [{ type: 'message', id: 'tr4', timestamp: iso(t + 1450), message: { role: 'toolResult', toolCallId: 'p_tc4', toolName: opts.writeTool, content: [{ type: 'text', text: 'ok' }] } }] : []),
+    // Switch provider/model mid-session.
+    { type: 'model_change', id: 'mc2', timestamp: iso(t + 1800), provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
+    { type: 'message', id: 'a2', timestamp: iso(t + 2000), message: { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5', responseId: 'resp-2', usage: usage(200, 0, 3400, 50), content: [{ type: 'text', text: 'Nothing to do. NO_REPLY' }] } }
+  ]
+  writeSession('--C--Users-x-.orca-bots-rem--', '2026-12-30T06-00-00-000Z_s-pi-bot.jsonl', botRows)
+  if (opts.onlyBot) return
+
+  // 2. Non-bot Orca thread Pi session (~/.orca/threads/...)
+  writeSession('--C--Users-x-.orca-threads-t1--', '2026-12-30T06-10-00-000Z_s-pi-thread.jsonl', [
+    { type: 'session', version: 3, id: 's-pi-thread', timestamp: iso(t + 3000), cwd: 'C:\\Users\\x\\.orca\\threads\\t1' },
+    { type: 'model_change', id: 'mc1', timestamp: iso(t + 3000), provider: 'deepseek', modelId: 'deepseek-v4-pro' },
+    { type: 'message', id: 'u1', timestamp: iso(t + 3100), message: { role: 'user', content: [{ type: 'text', text: 'Summarize changes.' }] } },
+    { type: 'message', id: 'a1', timestamp: iso(t + 4000), message: { role: 'assistant', responseId: 'resp-t1', usage: usage(500, 0, 1500, 40), content: [{ type: 'text', text: 'Done.' }] } }
+  ])
+
+  // 3. Non-bot project workspace Pi session (D:\Coding\CodeReviewer)
+  writeSession('--D--Coding-CodeReviewer--', '2026-12-30T06-20-00-000Z_s-pi-ws.jsonl', [
+    { type: 'session', version: 3, id: 's-pi-ws', timestamp: iso(t + 5000), cwd: 'D:\\Coding\\CodeReviewer' },
+    { type: 'model_change', id: 'mc1', timestamp: iso(t + 5000), provider: 'anthropic', modelId: 'claude-sonnet-4-5' },
+    { type: 'message', id: 'u1', timestamp: iso(t + 5100), message: { role: 'user', content: [{ type: 'text', text: 'Inspect repo.' }] } },
+    { type: 'message', id: 'a1', timestamp: iso(t + 6000), message: { role: 'assistant', provider: 'anthropic', model: 'claude-sonnet-4-5', responseId: 'resp-w1', usage: usage(800, 100, 1100, 60), content: [{ type: 'text', text: 'Looks good.' }] } }
+  ])
+}

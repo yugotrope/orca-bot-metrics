@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
 import { baseName, commandWord } from './attrib'
 import { botName, botOfCwd, extraRoots, olderCaches, parseWslList, readRuns, scan, writes, wsl, type Session } from './collect'
-import { addAntigravity, addOmp, makeHome } from './fixture'
+import { addAntigravity, addOmp, addPi, makeHome } from './fixture'
 import { build } from './summary'
 
 test('counts each reply once, splits Codex cached input, and joins a run to its PR', async () => {
@@ -473,5 +473,74 @@ test('an Antigravity run that calls orca orchestration reply before NO_REPLY is 
     assert.equal(main.noreply, false)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('reads all local Pi sessions: bot vs non-bot attribution, provider/model switching, tools, system ignore, and responseId dedup', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  addPi(home, now)
+  try {
+    const { sessions } = await scan(30, home)
+    const pi = sessions.filter((s) => s.prov === 'pi')
+    assert.equal(pi.length, 3)
+
+    const botRun = pi.find((s) => s.id === 's-pi-bot')!
+    assert.equal(botRun.bot, 'rem')
+    assert.equal(botRun.project, '')
+    assert.equal(botRun.noreply, true)
+    assert.equal(botRun.pr, 15)
+    assert.equal(botRun.startup, 3000)
+    // Call 1 (deepseek/deepseek-flash): 1000+200+1800+80 = 3080 (deduped)
+    // Call 2 (anthropic/claude-sonnet-4-5): 200+0+3400+50 = 3650
+    const byModel = botRun.rows.map((r) => [r.model, r.inp, r.cw, r.cr, r.out, r.calls]).sort()
+    assert.deepEqual(byModel, [
+      ['anthropic/claude-sonnet-4-5', 200, 0, 3400, 50, 1],
+      ['deepseek/deepseek-flash', 1000, 200, 1800, 80, 1]
+    ])
+    const b = flat(botRun)
+    const sum = Object.values(b).reduce((a, v) => a + v[1], 0)
+    assert.ok(Math.abs(sum - 6730) <= Object.keys(b).length, `sum ${sum}`)
+    assert.ok(b['File reads|app.ts'], Object.keys(b).join(','))
+    assert.ok(b['Shell output|gh pr'], Object.keys(b).join(','))
+    assert.ok(b['Other tools|codemode'], Object.keys(b).join(','))
+    // role: 'system' must be ignored (no Harness lists|Notices).
+    assert.equal(b['Harness lists|Notices'], undefined)
+
+    const threadRun = pi.find((s) => s.id === 's-pi-thread')!
+    assert.equal(threadRun.bot, 'pi')
+    assert.equal(threadRun.project, '')
+    assert.deepEqual(threadRun.rows.map((r) => [r.model, r.inp, r.cr, r.out]), [['deepseek/deepseek-v4-pro', 500, 1500, 40]])
+
+    const wsRun = pi.find((s) => s.id === 's-pi-ws')!
+    assert.equal(wsRun.bot, 'pi')
+    assert.equal(wsRun.project, 'CodeReviewer')
+    assert.equal(wsRun.projectPath, '')
+    assert.deepEqual(wsRun.rows.map((r) => [r.model, r.inp, r.cw, r.cr, r.out]), [['anthropic/claude-sonnet-4-5', 800, 100, 1100, 60]])
+
+    const summary = build({ sessions, runs: {}, days: 7, now, markers: [], scan: null, scanning: false })
+    assert.equal(summary.byBot.find((g) => g.key === 'Pi')?.total, 2040 + 2060)
+    assert.equal(summary.byBot.find((g) => g.key === 'Rem')?.total, 6730)
+    assert.equal(summary.byModel.find((g) => g.key === 'deepseek/deepseek-flash')?.total, 3080)
+    assert.equal(summary.byModel.find((g) => g.key === 'deepseek/deepseek-v4-pro')?.total, 2040)
+    assert.equal(summary.byModel.find((g) => g.key === 'anthropic/claude-sonnet-4-5')?.total, 3650 + 2060)
+    const topPi = summary.top.find((r) => r.id === 's-pi-bot')!
+    assert.equal(topPi.prov, 'pi')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a Pi run that writes via edit, write, or bash commit before NO_REPLY is not counted as empty', async () => {
+  const now = Date.now()
+  for (const opts of [{ writeTool: 'edit' as const }, { writeTool: 'write' as const }, { command: 'git commit -m "fix"' }]) {
+    const { home } = makeHome(now)
+    addPi(home, now, { ...opts, onlyBot: true })
+    try {
+      const pi = (await scan(30, home)).sessions.find((s) => s.id === 's-pi-bot')!
+      assert.equal(pi.noreply, false)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   }
 })
