@@ -544,3 +544,38 @@ test('a Pi run that writes via edit, write, or bash commit before NO_REPLY is no
     }
   }
 })
+
+test('Pi ignores zero-token error turns, uses line-counter fallback, and does not misattribute non-bot orca-bots-* workspaces', async () => {
+  const now = Date.now()
+  const { home } = makeHome(now)
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const t = now - 600_000
+  const dir = path.join(home, '.pi', 'agent', 'sessions', '--D--Coding-orca-bots-demo--')
+  fs.mkdirSync(dir, { recursive: true })
+  const rows = [
+    { type: 'session', version: 3, id: 's-pi-edge', timestamp: iso(t), cwd: 'D:\\Coding\\orca-bots-demo' },
+    { type: 'model_change', id: 'mc1', timestamp: iso(t), provider: 'deepseek', modelId: 'deepseek-flash' },
+    { type: 'message', id: 'u1', timestamp: iso(t + 100), message: { role: 'user', content: [{ type: 'text', text: 'Run check' }] } },
+    // Initial zero-token error turn: must not set startup=0 or count as a call.
+    { type: 'message', id: 'err0', timestamp: iso(t + 200), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', stopReason: 'error', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, content: [] } },
+    // First real call (missing both responseId and d.id -> line-counter fallback).
+    { type: 'message', timestamp: iso(t + 500), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', usage: { input: 1000, output: 50, cacheRead: 2000, cacheWrite: 0 }, content: [{ type: 'text', text: 'step 1' }] } },
+    // Mid-session zero-token error turn: must not trigger a false compaction or inflate calls.
+    { type: 'message', id: 'err1', timestamp: iso(t + 800), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', stopReason: 'aborted', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, content: [] } },
+    // Second real call (also missing responseId and d.id -> must NOT collide with first real call).
+    { type: 'message', timestamp: iso(t + 1200), message: { role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', usage: { input: 200, output: 40, cacheRead: 3000, cacheWrite: 0 }, content: [{ type: 'text', text: 'step 2' }] } }
+  ]
+  fs.writeFileSync(path.join(dir, '2026-12-30T06-30-00-000Z_s-pi-edge.jsonl'), rows.map((x) => JSON.stringify(x)).join('\n') + '\n')
+  try {
+    const { sessions } = await scan(30, home)
+    const s = sessions.find((x) => x.id === 's-pi-edge')!
+    assert.ok(s)
+    assert.equal(s.bot, 'pi')
+    assert.equal(s.project, 'orca-bots-demo')
+    assert.equal(s.startup, 3000)
+    assert.equal(s.compactions, 0)
+    assert.deepEqual(s.rows.map((r) => [r.model, r.inp, r.cr, r.out, r.calls]), [['deepseek/deepseek-flash', 1200, 5000, 90, 2]])
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})

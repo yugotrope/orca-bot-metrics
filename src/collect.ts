@@ -420,7 +420,9 @@ async function readOmp(file: string, folderBot: string): Promise<Session | null>
   let ws = ''
   let t0 = 0
   let t1 = 0
+  let lineNo = 0
   for await (const l of lines(file)) {
+    lineNo++
     if (!ws) {
       const w = WS_RE.exec(l)
       if (w) ws = w[1]
@@ -555,7 +557,9 @@ async function readPi(file: string, folderBot: string, home: string): Promise<Se
   let ws = ''
   let t0 = 0
   let t1 = 0
+  let lineNo = 0
   for await (const l of lines(file)) {
+    lineNo++
     if (!ws) {
       const w = WS_RE.exec(l)
       if (w) ws = w[1]
@@ -575,10 +579,9 @@ async function readPi(file: string, folderBot: string, home: string): Promise<Se
     switch (d.type) {
       case 'session':
         if (typeof d.id === 'string' && d.id) id = d.id
-        if (typeof d.cwd === 'string') {
+        if (typeof d.cwd === 'string' && d.cwd.trim()) {
           cwd = d.cwd
-          const cwdBot = botOfCwd(d.cwd)
-          if (cwdBot) bot = cwdBot
+          bot = botOfCwd(d.cwd) || 'pi'
         }
         continue
       case 'model_change':
@@ -640,15 +643,16 @@ async function readPi(file: string, folderBot: string, home: string): Promise<Se
     }
     const u = m.usage
     if (!u || !ms) continue
-    const key = m.responseId ?? d.id
-    const provName = typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : activeProvider
-    const rawModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim() : activeModel
-    const mdl = provName && rawModel && !rawModel.includes('/') ? `${provName}/${rawModel}` : rawModel || provName || '?'
     const inp = u.input ?? 0
     const cw = u.cacheWrite ?? 0
     const cr = u.cacheRead ?? 0
     const out = u.output ?? 0
     const ctx = inp + cw + cr
+    if (ctx + out <= 0) continue
+    const key = m.responseId ?? d.id ?? `#${lineNo}`
+    const provName = typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : activeProvider
+    const rawModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim() : activeModel
+    const mdl = provName && rawModel && !rawModel.includes('/') ? `${provName}/${rawModel}` : rawModel || provName || '?'
     if (!seen.has(key)) {
       seen.set(key, { ms, model: mdl, u })
       at.call(ms, ctx, out, own, cr)
@@ -1051,7 +1055,7 @@ function sources(home: string, host: string, since: number): Source[] {
   }
   for (const d of piDirs) {
     if (!d.isDirectory()) continue
-    const m = /orca-bots-(.+?)(?:--)?$/.exec(d.name)
+    const m = /-\.orca-bots-(.+?)(?:--)?$/.exec(d.name)
     const folderBot = m ? m[1] : ''
     let names: string[] = []
     try {
